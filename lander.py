@@ -4,7 +4,8 @@ Build next to this file on Linux with GCC and use Python 3 with NumPy:
     g++ -O3 -std=c++17 -shared -fPIC lander.cpp -o _lander.so
 
 Call solve(aircraft, separation, weights=weights) for learned screening and
-joint repair. Without external weights only initialization and repair run.
+joint repair. For learned inference, pass model.numpy_weights() from ranker.py.
+Without external weights only initialization and repair run.
 """
 
 import ctypes as ct
@@ -21,6 +22,9 @@ def _native():
     lib.lander_init.restype = ct.c_int
     lib.lander_repair.argtypes = [ct.c_int, arr, arr, arr, arr, ct.c_int, ct.c_double]
     lib.lander_repair.restype = ct.c_int64
+    costs = np.ctypeslib.ndpointer(dtype=np.int64, flags=("C_CONTIGUOUS", "ALIGNED"))
+    lib.lander_evaluate.argtypes = [ct.c_int, arr, arr, arr, arr, ct.c_int, costs]
+    lib.lander_evaluate.restype = ct.c_int64
     return lib
 
 
@@ -171,3 +175,35 @@ def solve(aircraft, separation, *, weights=None, seconds=None):
     if cost < 0:
         raise RuntimeError("Joint repair failed")
     return order, times, cost / 100
+
+
+def move_samples(aircraft, separation, order):
+    """Return moves, features and immediate PAVA rewards for one feasible state.
+
+    Each move is (source position, destination position, is_swap). Positions
+    and aircraft IDs start at zero. Every trial uses the same unmodified order.
+    """
+    data, appearance = _pack(aircraft, separation)
+    n = len(data)
+    p = np.asarray(order)
+    if p.shape != (n,) or not np.array_equal(np.sort(p), np.arange(n)):
+        raise ValueError("Expected a permutation of the aircraft IDs")
+    p = np.array(p, dtype=np.int32, order="C", copy=True)
+    t = np.empty_like(p)
+    lib = _native()
+    moves = np.empty((0, 3), np.int32)
+    q = lib.lander_evaluate(n, data, p, t, moves, 0, np.empty(0, np.int64))
+    if q == -2:
+        raise ValueError("Directed triangle inequality violated")
+    if q == -3:
+        raise ValueError("Training order is infeasible")
+    if q < 0:
+        raise RuntimeError("Failed to decode training order")
+    if n == 1:
+        return moves, np.empty((0, 37), np.float32), np.empty(0, np.float32)
+    moves, x = _candidates(data, appearance, p, t)
+    costs = np.empty(len(moves), dtype=np.int64)
+    if lib.lander_evaluate(n, data, p, t, moves, len(moves), costs) != q:
+        raise RuntimeError("Failed to evaluate candidate moves")
+    rewards = np.where(costs < 0, -abs(q), q - costs) / 100
+    return moves, x, rewards.astype(np.float32)

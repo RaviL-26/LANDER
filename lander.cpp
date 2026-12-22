@@ -334,6 +334,13 @@ struct Solver {
         }
     }
 };
+
+Order edited(const Order &base, const int *move) {
+    Order trial = base;
+    if (move[2]) swap(trial[move[0]], trial[move[1]]);
+    else Solver::insert_at(trial, move[0], move[1]);
+    return trial;
+}
 }  // namespace
 
 // Internal bridge. The Python entry point checks array layout and numeric bounds.
@@ -355,10 +362,7 @@ extern "C" int64_t lander_repair(int n, const int *data, int *order, int *times,
     Cost cost = solver.decode(start);
     // Evaluate every shortlisted edit against the same initial order.
     for (int k = 0; k < count; ++k) {
-        int i = moves[3*k], j = moves[3*k + 1];
-        Order trial = start;
-        if (moves[3*k + 2]) swap(trial[i], trial[j]);
-        else Solver::insert_at(trial, i, j);
+        Order trial = edited(start, moves + 3 * k);
         Cost value = solver.decode(trial);
         if (value < cost) { cost = value; best.swap(trial); }
     }
@@ -373,4 +377,19 @@ extern "C" int64_t lander_repair(int n, const int *data, int *order, int *times,
     }
     copy(best.begin(), best.end(), order);
     return solver.decode(best, times);
+} catch (...) { return -1; }
+
+// Offline labels use exactly the same move semantics and fixed-order decoder.
+extern "C" int64_t lander_evaluate(int n, const int *data, const int *order, int *times,
+                                   const int *moves, int count, int64_t *costs) try {
+    Solver solver(n, data, 0);
+    if (!count && !solver.eligible()) return -2;
+    const Order base(order, order + n);
+    Cost q = solver.decode(base, times);
+    if (q == INF) return -3;
+    for (int k = 0; k < count; ++k) {
+        Cost trial = solver.decode(edited(base, moves + 3 * k));
+        costs[k] = trial == INF ? -1 : trial;
+    }
+    return q;
 } catch (...) { return -1; }
